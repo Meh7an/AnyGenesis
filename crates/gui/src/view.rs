@@ -31,6 +31,27 @@ use crate::{
     theme::{Theme, Tone},
 };
 
+/// The header's height.
+const HEADER_HEIGHT: f32 = 44.0;
+/// The header's left padding: on macOS the window buttons sit in its corner (x 14 to about
+/// 76), so its content starts after them.
+const HEADER_LEFT: f32 = if cfg!(target_os = "macos") {
+    84.0
+} else {
+    12.0
+};
+
+/// The space kept clear on each side of the bottom bar's status text: the wider of the Back
+/// button and the primary button, with the bar's padding, rounded up.
+const STATUS_INSET: f32 = 190.0;
+
+/// Where macOS puts its window buttons: vertically centred in the header, which draws under
+/// them (`y` is the padding above and below a button of about 14 points). None elsewhere,
+/// where the header draws its own controls.
+pub fn traffic_light_position() -> Option<gpui_kit::Point<gpui_kit::Pixels>> {
+    cfg!(target_os = "macos").then(|| point(px(14.), px((HEADER_HEIGHT - 14.) / 2.)))
+}
+
 const SANS: &str = "IBM Plex Sans";
 const MONO: &str = "IBM Plex Mono";
 /// Window width from which the Patches tab shows both panes.
@@ -177,9 +198,9 @@ impl Builder {
         cx.notify();
     }
 
-    /// The folders scanned for packs: `patches/` next to the app, then the Marketplace's.
+    /// The folders scanned for packs: the user's own, then the Marketplace's.
     fn folders(&self) -> Vec<(PathBuf, Origin)> {
-        let local = child::patches_folder().map(|folder| (folder, Origin::Folder));
+        let local = settings::local_patches_folder().map(|folder| (folder, Origin::Folder));
         let market = self
             .model
             .market_root
@@ -719,15 +740,19 @@ impl Builder {
                     t.close_hover,
                 ))
         });
+        let has_controls = controls.is_some();
         div()
             .id("header")
             .relative()
-            .h(px(44.))
+            .h(px(HEADER_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
             .gap(px(10.))
-            .pl(px(12.))
+            .pl(px(HEADER_LEFT))
+            // The window's own buttons sit on the left, so nothing else keeps the last item
+            // off the rounded right edge.
+            .when(!has_controls, |this| this.pr(px(12.)))
             .border_b_1()
             .border_color(t.border)
             .bg(t.chrome)
@@ -1334,8 +1359,11 @@ impl Builder {
             .when(!has_patches, |this| {
                 this.child(empty_box(
                     t,
-                    "No patches yet. Add a file, get one from the Marketplace, or drop packs \
-                     into the patches folder next to the app.",
+                    format!(
+                        "No patches yet. Add a file, get one from the Marketplace, or drop \
+                         packs into {}.",
+                        settings::LOCAL_PATCHES_WHERE
+                    ),
                 ))
             })
             .when(!trusted.is_empty(), |this| {
@@ -1763,6 +1791,7 @@ impl Builder {
             None => primary_off(next.label, t).into_any_element(),
         };
         div()
+            .relative()
             .h(px(56.))
             .flex_none()
             .flex()
@@ -1772,6 +1801,28 @@ impl Builder {
             .border_t_1()
             .border_color(t.border)
             .bg(t.chrome)
+            // Centred on the whole bar, not on the space between the unequal buttons; the
+            // inset keeps a long status clear of them, and the buttons paint over its edges.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(STATUS_INSET))
+                    .right(px(STATUS_INSET))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_center()
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .truncate()
+                            .child(self.model.status()),
+                    ),
+            )
             .child(if can_back {
                 secondary("back", "Back", 13., t)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx)))
@@ -1787,16 +1838,7 @@ impl Builder {
                     .child("Back")
                     .into_any_element()
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_center()
-                    .text_size(px(12.))
-                    .text_color(t.muted)
-                    .truncate()
-                    .child(self.model.status()),
-            )
+            .child(div().flex_1())
             .child(primary_button)
             .into_any_element()
     }
@@ -1833,9 +1875,12 @@ impl Builder {
                 .gap(px(8.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
         };
+        // The dialog stays put; only the body scrolls, between a fixed title row and footer.
         dialog(t, 520.)
+            .overflow_hidden()
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .px(px(20.))
@@ -1865,6 +1910,10 @@ impl Builder {
             )
             .child(
                 div()
+                    .id("settings-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(18.))
@@ -1945,6 +1994,7 @@ impl Builder {
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .justify_end()
                     .px(px(20.))

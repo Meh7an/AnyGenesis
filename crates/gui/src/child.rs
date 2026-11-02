@@ -18,12 +18,6 @@ pub fn anygenesis() -> io::Result<PathBuf> {
     Ok(folder.join(format!("anygenesis{}", env::consts::EXE_SUFFIX)))
 }
 
-/// The `patches` folder next to this program.
-pub fn patches_folder() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    Some(exe.parent()?.join("patches"))
-}
-
 /// Keeps a console window from opening for a console program started from the GUI.
 fn hide_console(command: &mut Command) {
     #[cfg(windows)]

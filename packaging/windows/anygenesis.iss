@@ -1,6 +1,9 @@
 ; The Windows installer, compiled by `cargo xtask release` with Inno Setup 7, which passes
-; AppVersion, SourceDir (the staged release folder) and OutputDir. A per-user install by
-; default (no administrator prompt), into %LOCALAPPDATA%\Programs\AnyGenesis.
+; AppVersion, HostName (windows-x64 or windows-arm64, the bundle's name), Architecture (the
+; matching Inno architecture identifier, so an x64 installer never installs the ARM64
+; programs and the other way round), SourceDir (the staged release folder) and OutputDir. A
+; per-user install by default (no administrator prompt), into
+; %LOCALAPPDATA%\Programs\AnyGenesis.
 
 #ifndef AppVersion
   #error Compile this through cargo xtask release
@@ -17,11 +20,11 @@ DefaultDirName={autopf}\AnyGenesis
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Architecture}
+ArchitecturesInstallIn64BitMode={#Architecture}
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=AnyGenesis-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=AnyGenesis-{#AppVersion}-{#HostName}-setup
 SetupIconFile=..\..\crates\gui\assets\icon.ico
 UninstallDisplayIcon={app}\anygenesis-gui.exe
 UninstallDisplayName=AnyGenesis

@@ -161,10 +161,7 @@ impl Toolchain {
     pub fn find(tool: &Path, cache: &Path) -> Result<Self> {
         let folder = match env::var_os(TOOLCHAIN_VAR) {
             Some(folder) => PathBuf::from(folder),
-            None => tool
-                .parent()
-                .context("anygenesis's program has no folder")?
-                .join(TOOLCHAIN_FOLDER),
+            None => default_folder(tool)?,
         };
         Self::open(&folder, cache).with_context(|| {
             format!(
@@ -310,6 +307,22 @@ fn write_manifest_resource(beside: &Path) -> Result<PathBuf> {
     Ok(script)
 }
 
+/// The toolchain folder next to the program `tool`; inside the macOS app bundle, whose
+/// Contents/MacOS may hold programs only, Contents/Resources/toolchain.
+fn default_folder(tool: &Path) -> Result<PathBuf> {
+    let beside = tool
+        .parent()
+        .context("anygenesis's program has no folder")?;
+    let next_to = beside.join(TOOLCHAIN_FOLDER);
+    if cfg!(target_os = "macos") && !next_to.exists() {
+        let in_bundle = beside.join("..").join("Resources").join(TOOLCHAIN_FOLDER);
+        if in_bundle.exists() {
+            return Ok(in_bundle);
+        }
+    }
+    Ok(next_to)
+}
+
 /// The value of the `key value` line `key` in the manifest `text` read from `path`.
 fn field<'a>(text: &'a str, path: &Path, key: &str) -> Result<&'a str> {
     text.lines()
@@ -432,6 +445,35 @@ mod tests {
 
         write(&root.join(MANIFEST), "target wasm32-wasi\n");
         assert!(Toolchain::open(&root, &root).is_err(), "another target");
+        fs::remove_dir_all(&root).expect("the test folder is removed");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_default_folder_prefers_next_to_then_the_app_bundles_resources() {
+        let root = folder("bundle");
+        let tool = root.join("Contents").join("MacOS").join("anygenesis");
+        assert_eq!(
+            default_folder(&tool).expect("a folder"),
+            tool.with_file_name(TOOLCHAIN_FOLDER),
+            "nothing exists yet"
+        );
+        let resources = root
+            .join("Contents")
+            .join("Resources")
+            .join(TOOLCHAIN_FOLDER);
+        fs::create_dir_all(&resources).expect("created");
+        fs::create_dir_all(tool.parent().expect("a folder")).expect("created");
+        assert!(
+            default_folder(&tool)
+                .expect("a folder")
+                .ends_with("MacOS/../Resources/toolchain")
+        );
+        fs::create_dir_all(tool.with_file_name(TOOLCHAIN_FOLDER)).expect("created");
+        assert_eq!(
+            default_folder(&tool).expect("a folder"),
+            tool.with_file_name(TOOLCHAIN_FOLDER)
+        );
         fs::remove_dir_all(&root).expect("the test folder is removed");
     }
 

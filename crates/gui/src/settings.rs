@@ -8,6 +8,7 @@ use std::{
 
 const FILE_NAME: &str = "builder.txt";
 const GAMES_FOLDER: &str = "AnyGenesis Games";
+const PATCHES_FOLDER: &str = "AnyGenesis Patches";
 
 /// Light, dark, or whatever the system uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -120,39 +121,75 @@ pub fn market_folder() -> Option<PathBuf> {
     data_folder().map(|folder| folder.join("patches"))
 }
 
-/// The app's per-user folder: `%APPDATA%\AnyGenesis\AnyGenesis` on Windows,
-/// `$XDG_DATA_HOME/AnyGenesis` (or `~/.local/share/AnyGenesis`) elsewhere, as SDL places the
-/// controls file.
+/// Where the user's own patch packs go: `patches/` next to the app, except on macOS, where
+/// the app is a signed bundle that must not change, so Documents/AnyGenesis Patches.
+pub fn local_patches_folder() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Some(documents_folder().join(PATCHES_FOLDER));
+    }
+    Some(env::current_exe().ok()?.parent()?.join("patches"))
+}
+
+/// Says where `local_patches_folder` is, for the text that tells users to drop packs there.
+pub const LOCAL_PATCHES_WHERE: &str = if cfg!(target_os = "macos") {
+    "the AnyGenesis Patches folder in Documents"
+} else {
+    "the patches folder next to the app"
+};
+
+/// The app's per-user folder, where SDL places the controls file: `%APPDATA%\AnyGenesis\
+/// AnyGenesis` on Windows, `~/Library/Application Support/AnyGenesis/AnyGenesis` on macOS,
+/// `$XDG_DATA_HOME/AnyGenesis` (or `~/.local/share/AnyGenesis`) elsewhere.
 fn data_folder() -> Option<PathBuf> {
-    let folder = if cfg!(windows) {
-        PathBuf::from(env::var_os("APPDATA")?)
-            .join("AnyGenesis")
-            .join("AnyGenesis")
+    data_folder_in(
+        env::var_os("APPDATA").map(PathBuf::from),
+        env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+        home(),
+    )
+}
+
+/// `data_folder` from the environment's values.
+fn data_folder_in(
+    appdata: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if cfg!(windows) {
+        Some(appdata?.join("AnyGenesis").join("AnyGenesis"))
+    } else if cfg!(target_os = "macos") {
+        Some(
+            home?
+                .join("Library")
+                .join("Application Support")
+                .join("AnyGenesis")
+                .join("AnyGenesis"),
+        )
     } else {
-        env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
+        let base = xdg_data_home
             .filter(|path| path.is_absolute())
-            .or_else(|| home().map(|home| home.join(".local").join("share")))?
-            .join("AnyGenesis")
-    };
-    Some(folder.join(FILE_NAME))
+            .or_else(|| home.map(|home| home.join(".local").join("share")))?;
+        Some(base.join("AnyGenesis"))
+    }
 }
 
 fn home() -> Option<PathBuf> {
     env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-/// Documents/AnyGenesis Games: the Linux documents folder from `user-dirs.dirs` when set.
+/// Documents/AnyGenesis Games.
 fn default_games_folder() -> PathBuf {
+    documents_folder().join(GAMES_FOLDER)
+}
+
+/// The documents folder: on Linux the one from `user-dirs.dirs` when set, else `~/Documents`.
+fn documents_folder() -> PathBuf {
     let home = home().unwrap_or_default();
-    let documents = if cfg!(windows) {
+    let documents = if cfg!(any(windows, target_os = "macos")) {
         None
     } else {
         xdg_documents(&home)
     };
-    documents
-        .unwrap_or_else(|| home.join("Documents"))
-        .join(GAMES_FOLDER)
+    documents.unwrap_or_else(|| home.join("Documents"))
 }
 
 /// `XDG_DOCUMENTS_DIR` from `~/.config/user-dirs.dirs`, `$HOME` expanded.
@@ -208,6 +245,49 @@ mod tests {
             "Documents \u{203a} AnyGenesis Games"
         );
         assert!(settings.games_folder().ends_with(GAMES_FOLDER));
+    }
+
+    #[test]
+    fn test_data_folder_is_the_app_folder_and_not_the_settings_file() {
+        let appdata = PathBuf::from("/appdata");
+        let home = PathBuf::from("/home/me");
+        let folder = data_folder_in(Some(appdata), None, Some(home)).expect("a folder");
+        assert!(folder.ends_with("AnyGenesis"));
+        assert!(!folder.ends_with(FILE_NAME));
+        assert_eq!(data_folder_in(None, None, None), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_data_folder_on_macos_is_under_application_support() {
+        let folder = data_folder_in(None, None, Some(PathBuf::from("/Users/me")));
+        assert_eq!(
+            folder,
+            Some(PathBuf::from(
+                "/Users/me/Library/Application Support/AnyGenesis/AnyGenesis"
+            ))
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn test_data_folder_follows_an_absolute_xdg_data_home() {
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(
+            data_folder_in(None, Some(PathBuf::from("/data")), home.clone()),
+            Some(PathBuf::from("/data/AnyGenesis"))
+        );
+        assert_eq!(
+            data_folder_in(None, Some(PathBuf::from("relative")), home),
+            Some(PathBuf::from("/home/me/.local/share/AnyGenesis"))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_local_patches_folder_on_macos_is_in_documents() {
+        let folder = local_patches_folder().expect("a folder");
+        assert!(folder.ends_with("Documents/AnyGenesis Patches"));
     }
 
     #[cfg(unix)]
