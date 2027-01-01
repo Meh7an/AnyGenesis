@@ -20,7 +20,8 @@ it builds games from synthetic ROMs with the packaged toolchain and runs them.
 
 1. Set the version in `[workspace.package]` of the root `Cargo.toml` (every crate takes it
    from there), then run any cargo command so `Cargo.lock` follows.
-2. Update `docs/release-notes.md`, the text of the draft; `@VERSION@` becomes the version.
+2. Update `docs/release-notes.md`, the text of the draft; `@VERSION@` becomes the version. One
+   line per paragraph: GitHub shows every line break in release notes.
 3. Run the gate: `cargo fmt --all --check`, `cargo xtask legal`,
    `cargo clippy --workspace --all-targets --locked -- -D warnings`,
    `cargo test --workspace --locked`.

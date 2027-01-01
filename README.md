@@ -4,6 +4,12 @@ AnyGenesis turns a Sega Genesis / Mega Drive game into a native program. It stat
 recompiles the cartridge's 68000 code to C, compiles that C with clang on your own machine,
 and links it with a small runtime into one self-contained executable for that game.
 
+## Download
+
+The [latest release](https://github.com/meh7an/AnyGenesis/releases/latest) has the builder app
+for Windows (x64 and ARM), macOS on Apple Silicon and Linux x86_64. Pick your ROM, build it,
+play it. The release notes say what each system needs.
+
 ## How it works
 
 - **From the ROM alone.** The game's code is found by analysing the ROM image; there are no
@@ -19,9 +25,9 @@ and links it with a small runtime into one self-contained executable for that ga
 
 ## Status
 
-Early development. Sonic the Hedgehog is playable through Green Hill Zone Act 1. Sound,
-more games and a builder app are in progress. Windows x64 and Linux come first; macOS and
-Windows on ARM follow.
+Early development. AnyGenesis is developed and tested with Sonic the Hedgehog and Sonic the
+Hedgehog 2; other games may not build or run correctly yet. Not supported so far: cartridges
+with a mapper, `.smd` dumps and PAL timing.
 
 ## Legal
 
