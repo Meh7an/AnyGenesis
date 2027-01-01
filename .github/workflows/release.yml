@@ -1,0 +1,70 @@
+name: Release
+
+# A version tag builds every download and puts them on a draft release, which is published by
+# hand once they are checked (docs/RELEASE.md).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the tag matches the workspace version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "anygenesis") | .version')
+          test "v$version" = "$GITHUB_REF_NAME"
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/package-windows.yml
+
+  linux:
+    needs: version
+    uses: ./.github/workflows/package-linux.yml
+
+  macos:
+    needs: version
+    uses: ./.github/workflows/package-macos.yml
+    with:
+      signed: true
+    # They exist only in the `macos-signing` environment, which that workflow's job names; a
+    # called workflow gets no secret it is not passed.
+    secrets:
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+
+  draft:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: anygenesis-*
+          path: packages
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(find packages -type f | wc -l)" = 4
+          (cd packages && sha256sum AnyGenesis-* | tee SHA256SUMS)
+          sed "s/@VERSION@/${GITHUB_REF_NAME#v}/g" docs/release-notes.md > notes.md
+          pre_release=()
+          [[ $GITHUB_REF_NAME == *-* ]] && pre_release=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" packages/* --title "AnyGenesis ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md --verify-tag --draft "${pre_release[@]}"

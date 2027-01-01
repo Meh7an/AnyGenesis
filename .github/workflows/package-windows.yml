@@ -1,0 +1,105 @@
+name: Package Windows
+
+# The release workflow calls this on a tag. A pull request that touches the packaging, or a run
+# by hand, builds the same installers as artifacts and publishes nothing:
+#   gh workflow run package-windows.yml --ref main
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/scripts/install-inno-setup.ps1
+      - .github/workflows/package-windows.yml
+      - packaging/windows/**
+      - xtask/**
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: package (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            host: windows-x64
+            zig: zig-x86_64-windows-0.17.0
+            player: x86_64-pc-windows-gnullvm
+            llvm: x64
+          - runner: windows-11-arm
+            host: windows-arm64
+            zig: zig-aarch64-windows-0.17.0
+            player: aarch64-pc-windows-gnullvm
+            llvm: ARM64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install
+          rustup target add ${{ matrix.player }}
+
+      # ring assembles with clang on ARM64, and SDL3 builds with CMake and Ninja; Visual Studio
+      # has each, not always on PATH.
+      - name: Find the C tools
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $cmake = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake"
+          foreach ($folder in "$vs\VC\Tools\Llvm\${{ matrix.llvm }}\bin", "$cmake\CMake\bin",
+            "$cmake\Ninja") {
+            if (Test-Path $folder) { $folder >> $env:GITHUB_PATH }
+          }
+
+      - name: Show the C tools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          clang --version
+          cmake --version
+          ninja --version
+
+      - name: Install Inno Setup
+        run: .github/scripts/install-inno-setup.ps1
+
+      # The toolchain task checks the archive against its pinned SHA-256.
+      - name: Build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $zig = "$env:RUNNER_TEMP\${{ matrix.zig }}.zip"
+          Invoke-WebRequest -OutFile $zig `
+            https://ziglang.org/download/0.17.0/${{ matrix.zig }}.zip
+          cargo xtask toolchain $zig
+
+      - name: Package
+        run: cargo xtask release
+
+      # Installed, as a user would: its toolchain builds games from synthetic ROMs, and they
+      # run.
+      - name: Try the package
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $setup = Get-Item target\dist\AnyGenesis-*-${{ matrix.host }}-setup.exe
+          $installed = "$env:RUNNER_TEMP\installed"
+          $process = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT',
+            '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/SP-', "/DIR=$installed"
+          if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
+          & "$installed\anygenesis.exe" --version
+          $env:ANYGENESIS_TOOLCHAIN = "$installed\toolchain"
+          cargo test --release -p anygenesis --test patch --locked -- --ignored
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anygenesis-${{ matrix.host }}
+          path: target/dist/AnyGenesis-*-setup.exe
+          if-no-files-found: error

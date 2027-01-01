@@ -136,21 +136,10 @@ fn package(root: &Path, releases: &Path, stage: &Path) -> Result<PathBuf> {
     Ok(installer)
 }
 
-/// The volume name of the disk image, which is also where Finder mounts it.
-#[cfg(target_os = "macos")]
-const VOLUME: &str = "AnyGenesis";
-
-/// The disk image window's content size in points, the size of the background art.
-#[cfg(target_os = "macos")]
-const DMG_WINDOW: (u32, u32) = (660, 400);
-
-/// Finder's title bar, which the window's bounds include and the background does not.
-#[cfg(target_os = "macos")]
-const DMG_TITLE_BAR: u32 = 22;
-
-/// Builds AnyGenesis.app from `stage`, signs it ad hoc (there is no Developer ID yet, so it is
-/// neither notarised nor accepted by Gatekeeper without the user's first-launch approval) and
-/// puts it in a styled disk image, returning the image's path.
+/// Builds AnyGenesis.app from `stage`, signs it ad hoc and puts it in a disk image styled by
+/// dmgbuild (`ANYGENESIS_DMGBUILD`, else on PATH; it needs no login session), returning the
+/// image's path. The Developer ID signature and the notarisation a published image needs are
+/// added in CI (.github/scripts/sign-macos.sh), so no build tool ever runs beside the key.
 ///
 /// The programs go in Contents/MacOS and everything else, the toolchain included, in
 /// Contents/Resources: codesign refuses folders of data inside Contents/MacOS.
@@ -179,23 +168,20 @@ fn package(root: &Path, releases: &Path, stage: &Path) -> Result<PathBuf> {
     run_tool(&mut command, "making the app icon")?;
     let backgrounds = work.join("background");
     art(&[Path::new("background"), &assets.join("fonts"), &backgrounds])?;
-    let disk = work.join("disk");
-    let hidden = disk.join(".background");
-    fs::create_dir_all(&hidden).with_context(|| format!("creating {}", hidden.display()))?;
+    let background = work.join("background.tiff");
     let mut command = Command::new("tiffutil");
     command
         .arg("-cathidpicheck")
         .arg(backgrounds.join("background.png"))
         .arg(backgrounds.join("background@2x.png"))
         .arg("-out")
-        .arg(hidden.join("background.tiff"));
+        .arg(&background);
     run_tool(&mut command, "joining the background's two sizes")?;
 
-    let app = disk.join("AnyGenesis.app");
+    let app = work.join("AnyGenesis.app");
     let contents = app.join("Contents");
-    let mut bytes = 0;
     for program in ["anygenesis-gui", "anygenesis"] {
-        bytes += copy_tree(&stage.join(program), &contents.join("MacOS").join(program))?;
+        copy_tree(&stage.join(program), &contents.join("MacOS").join(program))?;
     }
     let resources = contents.join("Resources");
     for entry in [
@@ -204,15 +190,13 @@ fn package(root: &Path, releases: &Path, stage: &Path) -> Result<PathBuf> {
         "LICENSE-MIT",
         "LICENSE-APACHE",
     ] {
-        bytes += copy_tree(&stage.join(entry), &resources.join(entry))?;
+        copy_tree(&stage.join(entry), &resources.join(entry))?;
     }
-    bytes += copy_tree(&icns, &resources.join("AnyGenesis.icns"))?;
+    copy_tree(&icns, &resources.join("AnyGenesis.icns"))?;
     let plist = fs::read_to_string(packaging.join("Info.plist"))
         .context("reading packaging/macos/Info.plist")?
         .replace("@VERSION@", VERSION);
     fs::write(contents.join("Info.plist"), plist).context("writing Info.plist")?;
-    std::os::unix::fs::symlink("/Applications", disk.join("Applications"))
-        .context("linking Applications")?;
 
     let mut command = Command::new("codesign");
     command.args(["--force", "--deep", "--sign", "-"]).arg(&app);
@@ -221,144 +205,22 @@ fn package(root: &Path, releases: &Path, stage: &Path) -> Result<PathBuf> {
     command.args(["--verify", "--deep", "--strict"]).arg(&app);
     run_tool(&mut command, "verifying the signature of AnyGenesis.app")?;
 
-    let writable = work.join("writable.dmg");
-    let mut command = Command::new("hdiutil");
-    command
-        .args([
-            "create", "-quiet", "-ov", "-fs", "HFS+", "-format", "UDRW", "-volname", VOLUME,
-        ])
-        .arg("-size")
-        .arg(format!("{}m", bytes / 1_000_000 * 12 / 10 + 32))
-        .arg("-srcfolder")
-        .arg(&disk)
-        .arg(&writable);
-    run_tool(&mut command, "creating the disk image")?;
-
-    let mount = Path::new("/Volumes").join(VOLUME);
-    if mount.exists() {
-        bail!(
-            "{} is already mounted: eject it and run again",
-            mount.display()
-        );
-    }
-    let mut command = Command::new("hdiutil");
-    command
-        .args(["attach", "-quiet", "-readwrite", "-noverify", "-noautoopen"])
-        .arg(&writable);
-    run_tool(&mut command, "mounting the disk image")?;
-    let styled = style_window(&work);
-    let detached = detach(&mount);
-    styled?;
-    detached?;
-
     let image = releases.join(format!("AnyGenesis-{VERSION}-macos-arm64.dmg"));
-    if image.exists() {
-        fs::remove_file(&image).with_context(|| format!("removing {}", image.display()))?;
-    }
-    let mut command = Command::new("hdiutil");
+    let define = |name: &str, path: &Path| format!("{name}={}", path.display());
+    let tool = env::var_os("ANYGENESIS_DMGBUILD").unwrap_or_else(|| "dmgbuild".into());
+    let mut command = Command::new(tool);
     command
-        .args([
-            "convert",
-            "-quiet",
-            "-format",
-            "UDZO",
-            "-imagekey",
-            "zlib-level=9",
-            "-o",
-        ])
-        .arg(&image)
-        .arg(&writable);
-    run_tool(&mut command, "compressing the disk image")?;
+        .arg("-s")
+        .arg(packaging.join("dmg.py"))
+        .args(["-D", &define("app", &app)])
+        .args(["-D", &define("background", &background)])
+        .arg("AnyGenesis")
+        .arg(&image);
+    run_tool(&mut command, "building the disk image")?;
     let mut command = Command::new("hdiutil");
     command.arg("verify").arg("-quiet").arg(&image);
     run_tool(&mut command, "verifying the disk image")?;
     Ok(image)
-}
-
-/// Has Finder lay out the mounted volume's window: no toolbar, the background art, big icons
-/// where the art leaves room for them. Finder keeps this in the volume's .DS_Store, so it
-/// needs a login session to drive (the first run asks to let this program control Finder).
-#[cfg(target_os = "macos")]
-fn style_window(work: &Path) -> Result<()> {
-    let (width, height) = DMG_WINDOW;
-    let script = format!(
-        r#"tell application "Finder"
-    tell disk "{VOLUME}"
-        open
-        set current view of container window to icon view
-        set toolbar visible of container window to false
-        set statusbar visible of container window to false
-        set sidebar width of container window to 0
-        delay 2
-        set the bounds of container window to {{200, 120, {right}, {bottom}}}
-        set options to the icon view options of container window
-        set arrangement of options to not arranged
-        set icon size of options to 128
-        set text size of options to 13
-        set background picture of options to file ".background:background.tiff"
-        delay 2
-        close
-        open
-        delay 2
-        set position of item "AnyGenesis.app" of container window to {{180, 200}}
-        set position of item "Applications" of container window to {{480, 200}}
-        delay 2
-        close
-        open
-        update without registering applications
-        delay 3
-        close
-    end tell
-end tell
-"#,
-        right = 200 + width,
-        bottom = 120 + height + DMG_TITLE_BAR,
-    );
-    let path = work.join("style.applescript");
-    fs::write(&path, script).context("writing the Finder script")?;
-    wait_for_finder_volume()?;
-    let mut command = Command::new("osascript");
-    command.arg(&path);
-    run_tool(
-        &mut command,
-        "styling the disk image window with Finder (allow the control of Finder if asked)",
-    )?;
-    // Finder writes .DS_Store a moment after it closes the window.
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    Ok(())
-}
-
-/// Waits until Finder lists the volume just mounted; it can lag a moment behind `hdiutil`.
-#[cfg(target_os = "macos")]
-fn wait_for_finder_volume() -> Result<()> {
-    let question = format!(r#"tell application "Finder" to return exists disk "{VOLUME}""#);
-    for _ in 0..15 {
-        let output = Command::new("osascript")
-            .args(["-e", &question])
-            .output()
-            .context("asking Finder about the disk image")?;
-        if String::from_utf8_lossy(&output.stdout).trim() == "true" {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-    bail!("Finder does not list the mounted {VOLUME} volume")
-}
-
-/// Ejects the mounted volume, retrying while Finder or Spotlight still hold it.
-#[cfg(target_os = "macos")]
-fn detach(mount: &Path) -> Result<()> {
-    let mut last = None;
-    for _ in 0..10 {
-        let mut command = Command::new("hdiutil");
-        command.args(["detach", "-quiet"]).arg(mount);
-        match run_tool(&mut command, "ejecting the disk image") {
-            Ok(()) => return Ok(()),
-            Err(error) => last = Some(error),
-        }
-        std::thread::sleep(std::time::Duration::from_secs(2));
-    }
-    Err(last.expect("at least one attempt was made"))
 }
 
 /// Lays out an AppDir from `stage` and turns it into an AppImage with appimagetool
@@ -394,9 +256,12 @@ fn package(root: &Path, releases: &Path, stage: &Path) -> Result<PathBuf> {
     command
         .env("ARCH", "x86_64")
         // appimagetool is itself an AppImage; this runs it without FUSE (WSL has none).
-        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
-        .arg(&app_dir)
-        .arg(&image);
+        .env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    // A pinned copy of the part that starts the image; else appimagetool downloads the newest.
+    if let Some(runtime) = env::var_os("ANYGENESIS_APPIMAGE_RUNTIME") {
+        command.arg("--runtime-file").arg(runtime);
+    }
+    command.arg(&app_dir).arg(&image);
     run_tool(&mut command, "building the AppImage")?;
     Ok(image)
 }

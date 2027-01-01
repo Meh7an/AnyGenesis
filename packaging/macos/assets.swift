@@ -151,7 +151,7 @@ func makeBackground(fonts: String, out: String) {
             "Drag the app onto Applications", baseline: 72, face: "IBMPlexSans-Regular",
             size: 13, hex: 0x59626E)
         text(
-            "First launch: right-click AnyGenesis, then choose Open.", baseline: 366,
+            "Building games needs Apple's Command Line Tools.", baseline: 366,
             face: "IBMPlexSans-Regular", size: 12, hex: 0x59626E)
         text(
             "Your builds include your ROM, so keep them to yourself.", baseline: 384,

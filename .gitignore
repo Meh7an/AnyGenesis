@@ -3,3 +3,7 @@
 /generated/
 /roms/
 /testdata/
+.DS_Store
+# Signing keys
+*.p12
+*.p8
